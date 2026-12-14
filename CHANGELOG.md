@@ -3,6 +3,31 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.3.0] - 2026-12-14
+
+**Built-in sync engine: the plugin no longer needs `sync.ps1` / 内置同步引擎：不再依赖 `sync.ps1`**
+
+- 新增 `src/engine.ts`：比较 / 复制 / SHA256 校验 / 覆盖前快照，全部用 Node 内建模块。
+  排除 `node_modules/`、`__pycache__/`、`.git/`、`*.bak-*`；**不做 purge**（某一侧缺文件不删另一侧）。
+- 新增 `src/manifest.ts`：同步项清单外置为 JSON（`manifestPath`），未给则用内置默认清单；
+  加载 fail-closed——绝对路径、`..`、`~`、`cordis.patch.yml`、凭据文件名一律拒绝。
+- 工具默认走 `engine: 'builtin'`；`engine: 'script'` 保留旧 `sync.ps1` 通道（配合 `syncScript`）。
+- 新增配置：`dshHome` / `profile` / `manifestPath` / `commitScript` / `snapshotDir` / `allowSkillsBypass`。
+  `commitScript` 指向本机 `commit-repo.ps1` 时，备份提交仍走闸门 F（版本号）/ G（行尾），
+  并按整仓备份语义加 `-AllowSkillsBypass` 跳过闸门 E 的点名。
+- 新增 `test/engine.mjs`（16 项断言：清单校验、复制与排除、differs、不 purge、快照与轮转），并入 `npm test`。
+- 引导期：新机首次开机时插件未装，用仓库里的 `bootstrap-copy.ps1`（只复制）完成初次还原。
+- **升级注意**：默认引擎已切换为 builtin；若依赖自定义 `sync.ps1` 的特殊行为，请在配置里显式加 `engine: script`。
+
+- Added `src/engine.ts`: compare / copy / SHA256 verify / pre-restore snapshot, Node built-ins only.
+  Excludes `node_modules/`, `__pycache__/`, `.git/`, `*.bak-*`; **no purge** (a file missing on one side is never deleted from the other).
+- Added `src/manifest.ts`: the sync item list is external JSON (`manifestPath`), falling back to the built-in default;
+  loading is fail-closed (absolute paths, `..`, `~`, `cordis.patch.yml`, credential-looking names are rejected).
+- The tool now defaults to `engine: 'builtin'`; `engine: 'script'` keeps the legacy `sync.ps1` path.
+- New config keys: `dshHome` / `profile` / `manifestPath` / `commitScript` / `snapshotDir` / `allowSkillsBypass`.
+- Added `test/engine.mjs` (16 assertions) to `npm test`.
+- **Upgrade note**: the default engine is now builtin; add `engine: script` if you depend on a custom `sync.ps1`.
+
 ## [0.2.9] - 2026-10-30
 
 **Bundle entry now imports the scoped package name and a manifest gate is added /

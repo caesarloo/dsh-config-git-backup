@@ -28,10 +28,13 @@
 
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import { homedir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 // 类型侧引入 subprocess 服务声明（扩展 Context.subprocess 类型；编译时擦除）
 import type {} from '@deepseek-ai/dsh-subprocess'
+import * as engine from './engine.js'
+import { loadManifest } from './manifest.js'
 
 // Plugin display name, shown in loader diagnostics.
 export const name = 'tool-dsh-config-git-backup'
@@ -60,6 +63,20 @@ export interface DshConfigGitBackupConfig {
   syncScript?: string
   /** 运行 sync.ps1 的 PowerShell 可执行文件路径。 */
   powershell?: string
+  /** 引擎实现：builtin（默认，插件内 TS 引擎）或 script（旧 sync.ps1 通道）。 */
+  engine?: 'builtin' | 'script'
+  /** DSH_HOME；缺省回落环境变量 DSH_HOME，再回落 ~/.dsh。 */
+  dshHome?: string
+  /** 活动 profile 名；缺省回落 DSH_PROFILE，再回落 web。 */
+  profile?: string
+  /** 外置备份清单 JSON 路径；缺省用内置默认清单。 */
+  manifestPath?: string
+  /** backup 后调用的 commit-repo.ps1（带闸门）；缺省直接 git add/commit。 */
+  commitScript?: string
+  /** restore 快照根目录；缺省 <DSH_HOME>/vet/restore-snapshots。 */
+  snapshotDir?: string
+  /** 调 commit-repo.ps1 时是否加 -AllowSkillsBypass（插件备份=整仓语义，默认 true）。 */
+  allowSkillsBypass?: boolean
 }
 
 interface RunResult {
@@ -170,7 +187,13 @@ export function apply(ctx: Context, config: DshConfigGitBackupConfig = {}) {
     process.env.DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT ??
     (repoDir ? join(repoDir, 'sync.ps1') : undefined)
   const powershell = config.powershell ?? POWERSHELL
-  if (!repoDir || !syncScript) {
+  const engineMode = config.engine ?? 'builtin'
+  const dshHome = config.dshHome ?? process.env.DSH_HOME ?? join(homedir(), '.dsh')
+  const profile = config.profile ?? process.env.DSH_PROFILE ?? 'web'
+  const manifestPath = config.manifestPath ?? process.env.DSH_CONFIG_GIT_BACKUP_MANIFEST
+  const commitScript = config.commitScript ?? process.env.DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT
+  const allowSkillsBypass = config.allowSkillsBypass !== false
+  if (!repoDir || (engineMode === 'script' && !syncScript)) {
     ctx.logger.warn(
       '[tool-dsh-config-git-backup] 未配置备份仓库路径（config.repoDir/syncScript 或环境变量 ' +
         'DSH_CONFIG_GIT_BACKUP_REPO_DIR/DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT），工具将以 fail-closed 运行：调用即报错。',
@@ -251,10 +274,36 @@ export function apply(ctx: Context, config: DshConfigGitBackupConfig = {}) {
           'dsh_config_git_backup: dryRun 与 confirm 不能同时为 true（dryRun 只预览，confirm 表示确认执行）',
         )
       }
-      if (!repoDir || !syncScript) {
+      if (!repoDir) {
         throw new Error(
-          'dsh_config_git_backup: 未配置备份仓库。请通过插件 config（repoDir/syncScript）或环境变量 ' +
-            'DSH_CONFIG_GIT_BACKUP_REPO_DIR / DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT 指定路径。',
+          'dsh_config_git_backup: 未配置备份仓库（config.repoDir 或 DSH_CONFIG_GIT_BACKUP_REPO_DIR）。',
+        )
+      }
+
+      // 内置引擎（2026-12-14 B 档，默认）：比较/复制/校验/快照全部在插件内完成，不再依赖 sync.ps1。
+      if (engineMode === 'builtin') {
+        return await executeBuiltin({
+          ctx,
+          signal: exec.signal,
+          mode: mode as 'backup' | 'restore',
+          dryRun,
+          confirm,
+          message: args.message,
+          repoDir,
+          dshHome,
+          profile,
+          manifestPath,
+          commitScript,
+          allowSkillsBypass,
+          powershell,
+          snapshotDir: config.snapshotDir,
+        })
+      }
+
+      if (!syncScript) {
+        throw new Error(
+          'dsh_config_git_backup: engine=script 需要 sync.ps1 路径（config.syncScript 或 ' +
+            'DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT）。',
         )
       }
       if (!exec.signal.aborted && !(await fileExists(syncScript))) {
@@ -355,4 +404,168 @@ export function apply(ctx: Context, config: DshConfigGitBackupConfig = {}) {
   }))
 
   ctx.logger.info(`[tool-dsh-config-git-backup] registered "dsh_config_git_backup" — repo=${repoDir}`)
+}
+
+// ---------- 内置引擎（B 档）----------
+
+interface BuiltinOptions {
+  ctx: Context
+  signal: AbortSignal
+  mode: 'backup' | 'restore'
+  dryRun: boolean
+  confirm: boolean
+  message: unknown
+  repoDir: string
+  dshHome: string
+  profile: string
+  manifestPath?: string
+  commitScript?: string
+  allowSkillsBypass: boolean
+  powershell: string
+  snapshotDir?: string
+}
+
+function formatDiffs(diffs: engine.DiffEntry[], max = 40): string {
+  if (diffs.length === 0) return '  (无差异)'
+  const lines = diffs.slice(0, max).map((d) => `  - ${d.category}  ${d.name}`)
+  if (diffs.length > max) lines.push(`  ... 其余 ${diffs.length - max} 项`)
+  return lines.join('\n')
+}
+
+function countBy(diffs: engine.DiffEntry[], category: engine.DiffEntry['category']): number {
+  return diffs.filter((d) => d.category === category).length
+}
+
+async function commitChanges(options: {
+  ctx: Context
+  signal: AbortSignal
+  repoDir: string
+  message: string
+  changed: string[]
+  commitScript?: string
+  powershell: string
+  allowSkillsBypass: boolean
+}): Promise<string> {
+  const { ctx, signal, repoDir, message, changed, commitScript, powershell, allowSkillsBypass } = options
+
+  // 优先走本机 commit-repo.ps1：闸门 F（版本号 bump）与闸门 G（行尾）照常生效，
+  // 本工具属「整仓备份」语义，故按 commit-repo 的既有约定加 -AllowSkillsBypass（跳过闸门 E 点名）。
+  if (commitScript) {
+    if (!(await fileExists(commitScript))) {
+      throw new Error(`dsh_config_git_backup: commitScript 不存在: ${commitScript}`)
+    }
+    const argv = [
+      powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', commitScript,
+      '-Repo', repoDir, '-Message', message,
+    ]
+    if (changed.length > 0) argv.push('-Paths', changed.join(','))
+    if (allowSkillsBypass) argv.push('-AllowSkillsBypass')
+    const result = await run(ctx, argv, signal, repoDir)
+    const detail = [result.stdout.trim(), result.stderr.trim()].filter((p) => p.length > 0).join('\n')
+    if (result.exitCode !== 0) {
+      throw new Error(`dsh_config_git_backup: commit-repo.ps1 失败 (exit ${result.exitCode})：\n${detail}`)
+    }
+    return `[git] 经 commit-repo.ps1 提交（闸门 F/G 照常，-AllowSkillsBypass=${allowSkillsBypass}）：\n${detail}`
+  }
+
+  const add = await run(ctx, ['git', '-C', repoDir, 'add', '-A'], signal, repoDir)
+  if (add.exitCode !== 0) {
+    throw new Error(`dsh_config_git_backup: git add 失败 (exit ${add.exitCode}): ${add.stderr || add.stdout}`)
+  }
+  const status = await run(ctx, ['git', '-C', repoDir, 'status', '--porcelain'], signal, repoDir)
+  if (status.exitCode === 0 && status.stdout.trim() === '') {
+    return '[git] 无变更可提交（工作区与上次提交一致）'
+  }
+  const commit = await run(ctx, ['git', '-C', repoDir, 'commit', '-m', message], signal, repoDir)
+  if (commit.exitCode !== 0) {
+    const combined = `${commit.stderr}\n${commit.stdout}`
+    if (/nothing to commit|nothing added/i.test(combined)) return '[git] 无变更可提交（nothing to commit）'
+    throw new Error(`dsh_config_git_backup: git commit 失败 (exit ${commit.exitCode}):\n${combined}`)
+  }
+  return `[git] ${commit.stdout.trim() || `已提交: ${message}`}`
+}
+
+async function executeBuiltin(options: BuiltinOptions): Promise<{ stdout: string; stderr: string }> {
+  const { manifest, source } = await loadManifest(options.manifestPath, options.profile)
+  const engineOptions: engine.EngineOptions = {
+    dshHome: options.dshHome,
+    repoDir: options.repoDir,
+    manifest,
+    snapshotDir: options.snapshotDir,
+  }
+  const logs = [`[engine] builtin · profile=${options.profile} · manifest=${source}`]
+
+  if (options.mode === 'restore' && !options.confirm) {
+    const diffs = await engine.compare(engineOptions)
+    throw new Error(
+      'dsh_config_git_backup restore 未确认：restore 会用仓库版本覆盖活跃源，未提交的本地改动会丢失。\n' +
+        `预览（${diffs.length} 项；repo-only ${countBy(diffs, 'repo-only')} / differs ${countBy(diffs, 'differs')}）：\n` +
+        `${formatDiffs(diffs)}\n` +
+        '确认无误后请重新调用并传 confirm: true；执行前会自动把活跃源快照到 <DSH_HOME>/vet/restore-snapshots/<时间戳>/。',
+    )
+  }
+
+  if (options.dryRun) {
+    const diffs = await engine.compare(engineOptions)
+    logs.push(`[dry-run] ${diffs.length} 项差异（${options.mode === 'backup' ? 'live → 仓库' : '仓库 → live'}）`)
+    logs.push(formatDiffs(diffs))
+    logs.push('[dry-run] 未做任何改动')
+    return { stdout: logs.join('\n'), stderr: '' }
+  }
+
+  if (options.mode === 'backup') {
+    const result = await engine.backup(engineOptions)
+    const toWrite = result.diffs.filter((d) => d.category !== 'repo-only')
+    logs.push(
+      `[backup] 写入 ${result.written} 项（live-only ${countBy(result.diffs, 'live-only')} / differs ${countBy(result.diffs, 'differs')}）；` +
+        `仓库多余 ${countBy(result.diffs, 'repo-only')} 项保留（不做删除）`,
+    )
+    if (toWrite.length > 0) logs.push(formatDiffs(toWrite))
+    const residual = await engine.verify(engineOptions, 'to-repo')
+    if (residual.length > 0) {
+      throw new Error(`dsh_config_git_backup backup 校验失败：仍有 ${residual.length} 项未写入仓库\n${formatDiffs(residual)}`)
+    }
+    logs.push('[verify] 通过：live 与仓库内容一致（排除目录除外）')
+
+    if (toWrite.length === 0) {
+      logs.push('[git] 无变更可提交')
+    } else {
+      // 提交路径收敛到「条目级」（每个清单条目一个路径），既覆盖本次写入，又不至于拼出超长命令行。
+      const entryPaths = new Set<string>()
+      for (const diff of toWrite) {
+        for (const entry of manifest.entries) {
+          if (diff.name === entry.repo || diff.name.startsWith(`${entry.repo}/`)) {
+            entryPaths.add(entry.repo)
+            break
+          }
+        }
+      }
+      logs.push(
+        await commitChanges({
+          ctx: options.ctx,
+          signal: options.signal,
+          repoDir: options.repoDir,
+          message: normalizeMessage(options.message),
+          changed: [...entryPaths],
+          commitScript: options.commitScript,
+          powershell: options.powershell,
+          allowSkillsBypass: options.allowSkillsBypass,
+        }),
+      )
+    }
+    return { stdout: logs.join('\n'), stderr: '' }
+  }
+
+  const before = await engine.compare(engineOptions)
+  const snap = await engine.snapshot(engineOptions, before)
+  logs.push(`[snapshot] 覆盖前快照: ${snap}`)
+  const result = await engine.restore(engineOptions)
+  logs.push(`[restore] 写入 ${result.written} 项；live 独有 ${countBy(result.diffs, 'live-only')} 项保留（不做删除）`)
+  const residual = await engine.verify(engineOptions, 'to-live')
+  if (residual.length > 0) {
+    throw new Error(`dsh_config_git_backup restore 校验失败：仍有 ${residual.length} 项未落到 live\n${formatDiffs(residual)}`)
+  }
+  logs.push('[verify] 通过：仓库内容已全部落到 live')
+  logs.push('[restore] 如涉及 profiles/bundle 变更需重启 DSH 生效')
+  return { stdout: logs.join('\n'), stderr: '' }
 }

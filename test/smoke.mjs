@@ -114,7 +114,7 @@ const ctx = {
   },
 }
 
-apply(ctx, { repoDir: repo, syncScript: patchedSync, powershell: PS })
+  apply(ctx, { repoDir: repo, syncScript: patchedSync, powershell: PS, engine: 'script' })
 const exec = { signal: new AbortController().signal }
 const call = (args) => tool.execute(args, exec)
 const liveAgents = () => readFileSync(join(dshHome, 'AGENTS.md'), 'utf8')
@@ -191,7 +191,7 @@ const tool2 = (() => {
   let t
   apply(
     { ...ctx, tools: { register: (x) => { t = x } } },
-    { repoDir: join(root, 'does-not-exist'), syncScript: join(root, 'nope.ps1'), powershell: PS },
+    { repoDir: join(root, 'does-not-exist'), syncScript: join(root, 'nope.ps1'), powershell: PS, engine: 'script' },
   )
   return t
 })()

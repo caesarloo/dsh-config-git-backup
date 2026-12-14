@@ -15,7 +15,7 @@ Registers one tool with two modes:
 - **`backup`** — copy live sources (your `~/.dsh` config + skills, plus the local plugin source dir) into the configured git repo, then `git add -A && git commit`;
 - **`restore`** — copy the repo content back onto the live sources (reinstall / new machine / multi-host sync). **Destructive**: it overwrites live files, so it is fail-closed — see Safety below.
 
-The plugin is a thin driver: **the actual sync logic lives in the `sync.ps1` you point it at** (contract: `-Mode backup | restore`, plus the optional `-DryRun` / `-Force` switches; a typical implementation uses `robocopy` with `node_modules` excluded). Paths are never hard-coded in the source — everything comes from config or environment.
+Since 0.3.0 the sync logic lives **inside the plugin** (built-in `builtin` engine: compare → copy → verify → optional snapshot, using Node built-ins only). The old mode still exists: set `engine: 'script'` to point the plugin at a `sync.ps1` you maintain (contract: `-Mode backup | restore`, plus the optional `-DryRun` / `-Force` switches). Paths are never hard-coded in the source — everything comes from config or environment.
 
 The intended workflow: keep plugin / skill / config **sources** versioned in a git repo (optionally mirrored to a NAS or cloud drive) so any host can reproduce the exact environment. Sensitive data (`.credentials.yaml`, `sessions/`, `storages/`, `.env`) is deliberately **not** synced.
 
@@ -78,6 +78,13 @@ Provide via the profile patch layer (`cordis.patch.yml`) or environment variable
 | `repoDir` | `DSH_CONFIG_GIT_BACKUP_REPO_DIR` | Target git repository directory |
 | `syncScript` | `DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT` | Full path of your `sync.ps1` (defaults to `sync.ps1` inside `repoDir`) |
 | `powershell` | — | PowerShell executable (Windows PowerShell on win32, `pwsh` elsewhere) |
+| `engine` | — | `builtin` (default, sync logic inside the plugin) or `script` (legacy: call `sync.ps1`) |
+| `dshHome` | `DSH_HOME` | Live sources root (defaults to `~/.dsh`) |
+| `profile` | `DSH_PROFILE` | Active profile name used by the built-in manifest (defaults to `web`) |
+| `manifestPath` | `DSH_CONFIG_GIT_BACKUP_MANIFEST` | Optional JSON item list; omit for the built-in list |
+| `commitScript` | `DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT` | Optional `commit-repo.ps1` (gated commit channel); without it the plugin runs `git add/commit` |
+| `snapshotDir` | — | Restore snapshot root (defaults to `<DSH_HOME>/vet/restore-snapshots`) |
+| `allowSkillsBypass` | — | Pass `-AllowSkillsBypass` to `commitScript` (default `true`: a backup is a whole-repo commit) |
 
 Example patch:
 
@@ -85,7 +92,9 @@ Example patch:
 - id: tool-dsh-config-git-backup
   config:
     repoDir: '<backup repo path>'
-    syncScript: '<backup repo path>\sync.ps1'
+    engine: builtin            # default; 'script' falls back to sync.ps1 inside repoDir
+    manifestPath: '<optional manifest.json>'    # omit to use the built-in item list
+    commitScript: '<optional commit-repo.ps1>'  # optional: gated commit channel
 ```
 
 ### Usage
@@ -102,6 +111,9 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                       
 ### Notes & limits
 
 - **`sync.ps1` contract** — implement `-Mode backup` / `-Mode restore` copying between the live sources and the repo, excluding `node_modules/` and anything else you do not want versioned. To get the 0.2.0 protections from a custom script, also accept `-DryRun` (preview, no writes) and `-Force` (acknowledge a destructive restore; snapshot first). The plugin performs the git commit for `backup`, and for `restore` refuses without `confirm` and reports the snapshot path.
+- **Built-in engine (0.3.0+)** — `backup` / `restore` are implemented inside the plugin with Node built-ins (compare → copy → verify → optional snapshot); no `sync.ps1` is required. Set `engine: 'script'` to keep the legacy path. Exclusions are `node_modules/`, `__pycache__/`, `.git/` and `*.bak-*`; **nothing is purged** — a file missing on one side is never deleted from the other. Copying is followed by a SHA256 re-compare, so "copied but not landed" fails loudly.
+- **Manifest** — the sync item list is data, not code: point `manifestPath` at a JSON file (for example one shipped by a machine-local extension skill) to override the built-in list. Loading is fail-closed: absolute paths, `..`, `~`, `cordis.patch.yml` and credential-looking names are rejected before anything is copied.
+- **Bootstrap (new machine)** — the plugin is not installed yet during first boot, so `install.ps1` uses a plain copy script from the backup repo (for example `bootstrap-copy.ps1`) for the initial restore; the plugin's built-in engine takes over afterwards.
 - **Never sync host-private secrets.** The reference `sync.ps1` keeps `profiles/<profile>/cordis.patch.yml` out of its item list (it holds machine-specific absolute paths and machine-local credentials); only a sanitized `cordis.patch.yml.example` is versioned. A repo-side `.gitignore` additionally excludes `.credentials.yaml`, `sessions/`, `storages/`, `.env`, `node_modules/`, `dist/`.
 - **Exemption file (DSH 0.2.1+)** — exact-version grants are stored in `profiles/<profile>/compatibility.json`. It is profile metadata without credentials; include it in the sync item list if you rely on such grants, otherwise a restore/reinstall silently loses them.
 - **Platform** — the reference `sync.ps1` uses `robocopy` + Windows PowerShell (and reports UTF-8 output; its SHA256 check uses .NET rather than `Get-FileHash`). On non-Windows you supply your own sync script; the plugin itself is cross-platform (`ctx.subprocess`, `node:path`).
@@ -126,7 +138,7 @@ MIT
 - **`backup`** —— 把活跃源（`~/.dsh` 的配置与技能，以及本地插件源码目录）复制进配置的 git 仓库，然后 `git add -A && git commit`；
 - **`restore`** —— 把仓库内容复制回活跃源（重装 / 新机器 / 多机同步）。**破坏性**：会覆盖活跃源文件，因此是 fail-closed（见「安全约定」）。
 
-插件本身只是薄驱动：**真正的同步逻辑在你指定的 `sync.ps1` 里**（契约：`-Mode backup | restore`，外加可选的 `-DryRun` / `-Force`；典型实现用 `robocopy` 并排除 `node_modules`）。源码中不硬编码任何路径——一切都来自配置或环境变量。
+0.3.0 起同步逻辑**在插件内**（`builtin` 引擎：比较 → 复制 → 校验 → 可选快照，只用 Node 内建模块）。旧模式仍保留：填 `engine: 'script'` 让插件去调你自己维护的 `sync.ps1`（契约：`-Mode backup | restore`，外加可选的 `-DryRun` / `-Force`）。源码中不硬编码任何路径——一切都来自配置或环境变量。
 
 适用场景：把插件 / 技能 / 配置的**源文件**放进 git 仓库版本化（可选再镜像到 NAS 或云盘），这样任何一台机器都能复现同样的环境。敏感数据（`.credentials.yaml`、`sessions/`、`storages/`、`.env`）**刻意不同步**。
 
@@ -186,6 +198,13 @@ insert name——若你的 profile 是这样装的，升级前请把依赖键改
 | `repoDir` | `DSH_CONFIG_GIT_BACKUP_REPO_DIR` | 目标 git 仓库目录 |
 | `syncScript` | `DSH_CONFIG_GIT_BACKUP_SYNC_SCRIPT` | 你的 `sync.ps1` 完整路径（缺省为 `repoDir` 下的 `sync.ps1`） |
 | `powershell` | — | PowerShell 可执行文件（win32 缺省 Windows PowerShell，其它平台 `pwsh`） |
+| `engine` | — | `builtin`（缺省，同步逻辑在插件内）或 `script`（旧通道：调 `sync.ps1`） |
+| `dshHome` | `DSH_HOME` | 活跃源根目录（缺省 `~/.dsh`） |
+| `profile` | `DSH_PROFILE` | 内置清单使用的活动 profile 名（缺省 `web`） |
+| `manifestPath` | `DSH_CONFIG_GIT_BACKUP_MANIFEST` | 可选的外置清单 JSON；不给则用内置清单 |
+| `commitScript` | `DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT` | 可选的 `commit-repo.ps1`（带闸门的提交通道）；不给则直接 `git add/commit` |
+| `snapshotDir` | — | restore 快照根目录（缺省 `<DSH_HOME>/vet/restore-snapshots`） |
+| `allowSkillsBypass` | — | 调 `commitScript` 时传 `-AllowSkillsBypass`（缺省 `true`：备份属整仓提交语义） |
 
 配置示例：
 
@@ -193,7 +212,9 @@ insert name——若你的 profile 是这样装的，升级前请把依赖键改
 - id: tool-dsh-config-git-backup
   config:
     repoDir: '<备份仓库路径>'
-    syncScript: '<备份仓库路径>\sync.ps1'
+    engine: builtin            # 缺省；填 'script' 才回落到 repoDir 里的 sync.ps1
+    manifestPath: '<可选，manifest.json>'    # 不给则用内置清单
+    commitScript: '<可选，commit-repo.ps1>'  # 可选：带闸门的提交通道
 ```
 
 ### 用法示例
@@ -210,6 +231,9 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                      #
 ### 说明与限制
 
 - **`sync.ps1` 契约** —— 实现 `-Mode backup` / `-Mode restore`，在活跃源与仓库之间复制，排除 `node_modules/` 以及任何你不想版本化的内容。要用上 0.2.0 的保护，自定义脚本还需接受 `-DryRun`（只预览、不写入）与 `-Force`（确认破坏性还原，先做快照）。`backup` 的 git 提交由插件完成；`restore` 缺 `confirm` 时插件直接拒绝，并报告快照路径。
+- **内置引擎（0.3.0 起）** —— `backup` / `restore` 由插件用 Node 内建模块实现（比较 → 复制 → 校验 → 可选快照），不再依赖 `sync.ps1`；填 `engine: 'script'` 可回到旧通道。排除项是 `node_modules/`、`__pycache__/`、`.git/` 与 `*.bak-*`；**不做 purge** —— 某一侧缺文件绝不会把另一侧删掉。复制后会重新做一次 SHA256 比较，「复制了但没落库」会直接报错。
+- **清单** —— 同步项清单是**数据**不是代码：用 `manifestPath` 指向一个 JSON（例如机器本地扩展技能随附的那份）即可覆盖内置清单。加载是 fail-closed：绝对路径、`..`、`~`、`cordis.patch.yml` 与凭据特征文件名在复制任何东西之前就被拒绝。
+- **引导期（新机）** —— 首次开机时插件还没装，所以 `install.ps1` 用一个只做复制的仓库脚本（例如 `bootstrap-copy.ps1`）完成初次还原；之后由插件的内置引擎接管。
 - **绝不同步含主机私密信息的文件。** 参考实现的 `sync.ps1` 刻意把 `profiles/<profile>/cordis.patch.yml` 排除在同步项之外（它含机器专属绝对路径与本机凭据），仓库里只放脱敏模板 `cordis.patch.yml.example`。仓库侧 `.gitignore` 另排除 `.credentials.yaml`、`sessions/`、`storages/`、`.env`、`node_modules/`、`dist/`。
 - **豁免文件（DSH 0.2.1 起）** —— 精确版本授权记录在 `profiles/<profile>/compatibility.json`。它是 profile 元数据、不含凭据；如果你依赖这类授权，请把它加入同步项清单，否则 restore / 重装会静默丢失授权。
 - **平台** —— 参考实现的 `sync.ps1` 使用 `robocopy` + Windows PowerShell（并输出 UTF-8，其 SHA256 校验用 .NET 而非 `Get-FileHash`）。在非 Windows 上请自备同步脚本；插件本身跨平台（`ctx.subprocess`、`node:path`）。
