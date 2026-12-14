@@ -122,7 +122,7 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                       
 - **Platform** — the reference `sync.ps1` uses `robocopy` + Windows PowerShell (and reports UTF-8 output; its SHA256 check uses .NET rather than `Get-FileHash`). On non-Windows you supply your own sync script; the plugin itself is cross-platform (`ctx.subprocess`, `node:path`).
 - **Not a session/memory backup tool** — it versions *sources* (config / skills / plugins), not runtime state.
 - Runs through `ctx.subprocess` (host layer, outside sandbox restrictions).
-- **Tests** — `npm test` drives the built tool against a throwaway sandbox (fake Cordis ctx, real subprocess, path-rewritten `sync.ps1`) and asserts the confirm gate, dry-run, snapshot, message normalization and fail-closed behavior; the suite never reads or overwrites the real `~/.dsh`. The companion `test/sync-protection-tests.ps1` exercises the sync-script contract (preview / refusal / snapshot / landed-content verify) and needs no plugin install.
+- **Tests** — `npm test` drives the built tool's default **builtin** engine against a throwaway sandbox (fake Cordis ctx, real subprocess and git) and asserts the confirm gate, dry-run, snapshot, message normalization and fail-closed behavior; the suite never reads or overwrites the real `~/.dsh` and has no dependency on an external `sync.ps1`. The companion `test/sync-protection-tests.ps1` only applies to the legacy script engine: point it at your own `sync.ps1` with `-SourceSync`.
 
 ### License
 
@@ -245,7 +245,7 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                      #
 - **平台** —— 参考实现的 `sync.ps1` 使用 `robocopy` + Windows PowerShell（并输出 UTF-8，其 SHA256 校验用 .NET 而非 `Get-FileHash`）。在非 Windows 上请自备同步脚本；插件本身跨平台（`ctx.subprocess`、`node:path`）。
 - **不是会话 / 记忆备份工具** —— 它版本化的是**源文件**（配置 / 技能 / 插件），不是运行时状态。
 - 通过 `ctx.subprocess`（host 层）执行，不受沙箱限制。
-- **测试** —— `npm test` 用一次性沙箱驱动构建产物（假 Cordis ctx、真实 subprocess、路径重写后的 `sync.ps1`），断言确认门、dry-run、快照、消息规范化与 fail-closed 行为；测试套件绝不读写真实的 `~/.dsh`。配套的 `test/sync-protection-tests.ps1` 覆盖同步脚本契约（预览 / 拒绝 / 快照 / 落库校验），无需安装插件即可运行。
+- **测试** —— `npm test` 用一次性沙箱驱动构建产物的默认**内置引擎**（假 Cordis ctx、真实 subprocess 与 git），断言确认门、dry-run、快照、消息规范化与 fail-closed 行为；测试套件绝不读写真实的 `~/.dsh`，也不依赖外部 `sync.ps1`。配套的 `test/sync-protection-tests.ps1` 只适用于旧版脚本引擎：需要用自己的 `sync.ps1` 时以 `-SourceSync` 指定路径。
 
 ### License
 

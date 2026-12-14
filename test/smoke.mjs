@@ -1,8 +1,8 @@
 // End-to-end smoke test for the built plugin (dist/index.js).
 //
-// It drives the real tool implementation against a throwaway sandbox: the repo
-// gets sync.ps1 copied in with its $Repo path variable rewritten, so the live
-// DSH sources are never touched. ctx is faked — tools.register captures the tool
+// It drives the real tool implementation against a throwaway sandbox with the
+// default builtin engine, so the live DSH sources are never touched (no external
+// sync.ps1 is needed). ctx is faked — tools.register captures the tool
 // definition, subprocess.spawn delegates to node:child_process.
 //
 // Run with:  node test/smoke.mjs   (or: npm test)
@@ -23,23 +23,12 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 const pluginDist = process.env.SMOKE_PLUGIN_DIST ?? new URL('../dist/index.js', import.meta.url).href
 console.log(`plugin under test: ${pluginDist}`)
 const { apply } = await import(pluginDist)
 
 const PS = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
-// sync.ps1 是 dsh 备份仓库的资产，不在本仓库内。默认按相对位置推导（同级目录的 dsh 仓库），
-// 不写死绝对路径：写死既会把作者机器路径带进公开仓库，也会让套件在别人机器上直接失败。
-// 需要指向别处时用 SMOKE_SOURCE_SYNC 覆盖。
-const SOURCE_SYNC =
-  process.env.SMOKE_SOURCE_SYNC ?? fileURLToPath(new URL('../../dsh/sync.ps1', import.meta.url))
-if (!existsSync(SOURCE_SYNC)) {
-  throw new Error(
-    `sync.ps1 not found at ${SOURCE_SYNC} — set SMOKE_SOURCE_SYNC to the dsh backup repo's sync.ps1`,
-  )
-}
 
 let failures = 0
 function check(name, ok, detail = '') {
@@ -64,27 +53,9 @@ writeFileSync(join(dshHome, 'settings.yaml'), 'live: 1')
 writeFileSync(join(dshHome, 'skills', 'demo', 'SKILL.md'), 'skill v1')
 writeFileSync(join(plugins, 'p.js'), 'plugin v1')
 
-// 沙箱隔离：sync.ps1 优先用 $env:DSH_HOME 定位活跃源，这里直接注入环境变量（子进程继承），
-// 不再对 $DshHome 那行做字符串改写 —— 该行自 2026-09-14 起是 if/else 形式，旧改写必然失配，
-// 结果是把真实 ~/.dsh 当活跃源同步（restore 用例还会覆盖真实文件）。锚点缺失一律中止。
+// 沙箱隔离：内置引擎通过 config.dshHome 定位活跃源（下面也会显式传入 dshHome），
+// 这里同时注入 DSH_HOME 环境变量，确保任何子进程都不会落到真实 ~/.dsh。
 process.env.DSH_HOME = dshHome
-
-const patchedSync = join(root, 'sync.ps1')
-let patched = readFileSync(SOURCE_SYNC, 'utf8')
-// 锚点用**正则**而非字面量：sync.ps1 的 $Repo 指向作者本机路径，写死字面量既会把本机信息
-// 带进公开仓库，也会在路径一变动就失配。这里只匹配「变量名 + 任意单引号字符串」的形态。
-// 注：旧版还会改写 $PluginSrc，但 sync.ps1 自 2026-09-14 起不再备份 plugins 目录、该变量已
-// 删除；保留失效锚点会让整个套件在第一个用例之前就中止，故移除（沙箱 plugins 目录仍保留）。
-for (const [match, to, label] of [[/^\$Repo = '.*'$/m, `$Repo = '${repo}'`, 'Repo']]) {
-  if (!match.test(patched)) {
-    throw new Error(`sandbox patch failed: ${label} anchor not found in sync.ps1 (${match}) — aborting so the run cannot touch live sources`)
-  }
-  patched = patched.replace(match, to)
-}
-if (!/\$env:DSH_HOME/.test(patched)) {
-  throw new Error('sandbox patch failed: sync.ps1 does not read $env:DSH_HOME — cannot point DshHome at the sandbox, aborting')
-}
-writeFileSync(patchedSync, patched, 'utf8')
 
 execFileSync('git', ['-C', repo, 'init', '-q'])
 execFileSync('git', ['-C', repo, 'config', 'user.email', 't@example.com'])
@@ -114,7 +85,14 @@ const ctx = {
   },
 }
 
-  apply(ctx, { repoDir: repo, syncScript: patchedSync, powershell: PS, engine: 'script' })
+  apply(ctx, {
+    repoDir: repo,
+    dshHome,
+    profile: 'web',
+    powershell: PS,
+    engine: 'builtin',
+    postRestoreAudit: false,
+  })
 const exec = { signal: new AbortController().signal }
 const call = (args) => tool.execute(args, exec)
 const liveAgents = () => readFileSync(join(dshHome, 'AGENTS.md'), 'utf8')
@@ -177,7 +155,7 @@ if (snaps.length >= 1) {
 }
 
 console.log('--- 8) commit message normalization (multi-line / control chars / length) ---')
-writeFileSync(join(dshHome, 'settings.yaml'), 'live: 2')
+writeFileSync(join(dshHome, 'skills', 'demo', 'SKILL.md'), 'skill v2')
 const longTail = 'x'.repeat(400)
 res = await call({ mode: 'backup', message: `line1\r\nline2\t\ttoo   many\n${longTail}` })
 const subject = execFileSync('git', ['-C', repo, 'log', '-1', '--pretty=%s'], { encoding: 'utf8' }).trim()
@@ -186,18 +164,26 @@ check('whitespace collapsed', /line1 line2 too many/.test(subject), JSON.stringi
 check('message truncated to 200 chars', subject.length <= 201, `len=${subject.length}`)
 check('backup reported the commit', /备份|init|line1/.test(res.stdout), res.stdout)
 
-console.log('--- 9) backup with a bad repo path fails closed ---')
+console.log('--- 9) missing manifest fails closed ---')
 const tool2 = (() => {
   let t
   apply(
     { ...ctx, tools: { register: (x) => { t = x } } },
-    { repoDir: join(root, 'does-not-exist'), syncScript: join(root, 'nope.ps1'), powershell: PS, engine: 'script' },
+    {
+      repoDir: repo,
+      dshHome,
+      profile: 'web',
+      powershell: PS,
+      engine: 'builtin',
+      manifestPath: join(root, 'does-not-exist.json'),
+      postRestoreAudit: false,
+    },
   )
   return t
 })()
 threw = null
 try { await tool2.execute({ mode: 'backup' }, exec) } catch (e) { threw = e }
-check('missing sync script fails closed', /不存在/.test(threw?.message ?? ''), threw?.message)
+check('missing manifest fails closed', /不存在/.test(threw?.message ?? ''), threw?.message)
 
 rmSync(root, { recursive: true, force: true })
 console.log('')

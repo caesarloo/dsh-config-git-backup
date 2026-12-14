@@ -3,6 +3,19 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.4.2] - 2026-12-14
+
+**Fix builtin restore dry-run and make tests self-contained / 修内置引擎 restore 的 dry-run 与测试自包含**
+
+- 修复：内置引擎的 `restore` 在 `dryRun: true` 时仍走「未确认就拒绝」分支，无法预览（与 README／工具描述里的「dryRun 支持 backup 与 restore」不一致）；改为 dry-run 先预览、不要求 `confirm`。
+- 测试：`test/smoke.mjs` 改为驱动默认内置引擎，不再依赖 dsh 备份仓里已删除的 `sync.ps1`；断言覆盖确认门、dry-run、快照、提交信息规范化与 fail-closed。
+- 版本号 0.4.1 → 0.4.2（修 bug + 测试，patch）。
+- Fixed: built-in engine `restore` with `dryRun: true` fell into the "confirm required" branch and could not preview
+  (contradicting the README / tool description that dryRun works for restore too); dry-run now previews without `confirm`.
+- Tests: `test/smoke.mjs` now drives the default builtin engine and no longer depends on the `sync.ps1` removed from the dsh
+  backup repo; assertions still cover the confirm gate, dry-run, snapshot, message normalization and fail-closed behavior.
+- 0.4.1 → 0.4.2 (bug fix + tests, patch).
+
 ## [0.4.1] - 2026-12-14
 
 **Widen the `engines.dsh` upper bound for the 0.3.0 line / 放宽 `engines.dsh` 上界，覆盖 0.3.0 线**

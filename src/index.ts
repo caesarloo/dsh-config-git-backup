@@ -506,7 +506,7 @@ async function executeBuiltin(options: BuiltinOptions): Promise<{ stdout: string
   }
   const logs = [`[engine] builtin · profile=${options.profile} · manifest=${source}`]
 
-  if (options.mode === 'restore' && !options.confirm) {
+  if (options.mode === 'restore' && !options.confirm && !options.dryRun) {
     const diffs = await engine.compare(engineOptions)
     throw new Error(
       'dsh_config_git_backup restore 未确认：restore 会用仓库版本覆盖活跃源，未提交的本地改动会丢失。\n' +
