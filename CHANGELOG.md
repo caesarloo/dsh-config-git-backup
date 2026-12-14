@@ -3,6 +3,24 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.4.0] - 2026-12-14
+
+**restore 后自动技能审核 / Post-restore skill audit**
+
+- 新增 `src/audit.ts`：restore 完成后按 `sync.ps1` 的原顺序查找审核引擎
+  （技能根 `skills/skill-audit/scripts/audit-skills.ps1` → 各 profile 插件包内副本），
+  找到即调用；**结果不影响 restore 成败**——fail 项只记日志并提示修复后重新 backup。
+- 新增配置：`postRestoreAudit`（默认 `true`）、`auditScript`（显式覆盖脚本路径）。
+- 这是 C 档（退役 `sync.ps1`）的前置能力：原先只有 `sync.ps1` 的 restore 收尾会跑这次体检。
+- 新增 `test/audit.mjs`（4 项断言：跳过、调用通过、fail 不抛错、显式路径优先），并入 `npm test`。
+
+- Added `src/audit.ts`: after a restore, run the skill-audit engine using the same lookup order as
+  `sync.ps1` (skills root first, then each profile's plugin copy). The audit **never changes the
+  restore outcome** — fail items are logged and the user is told to fix them before the next backup.
+- New config keys: `postRestoreAudit` (default `true`), `auditScript` (explicit override).
+- Prerequisite for retiring `sync.ps1` (C step): previously only the `sync.ps1` restore hook ran this audit.
+- Added `test/audit.mjs` (4 assertions) to `npm test`.
+
 ## [0.3.0] - 2026-12-14
 
 **Built-in sync engine: the plugin no longer needs `sync.ps1` / 内置同步引擎：不再依赖 `sync.ps1`**

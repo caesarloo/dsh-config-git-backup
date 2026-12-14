@@ -35,6 +35,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import * as engine from './engine.js'
 import { loadManifest } from './manifest.js'
+import { runPostRestoreAudit } from './audit.js'
 
 // Plugin display name, shown in loader diagnostics.
 export const name = 'tool-dsh-config-git-backup'
@@ -77,6 +78,10 @@ export interface DshConfigGitBackupConfig {
   snapshotDir?: string
   /** 调 commit-repo.ps1 时是否加 -AllowSkillsBypass（插件备份=整仓语义，默认 true）。 */
   allowSkillsBypass?: boolean
+  /** restore 后自动跑技能审核（默认 true；结果不影响 restore 成败）。 */
+  postRestoreAudit?: boolean
+  /** 显式指定审核脚本路径；缺省按技能根 → 插件包两处查找。 */
+  auditScript?: string
 }
 
 interface RunResult {
@@ -193,6 +198,8 @@ export function apply(ctx: Context, config: DshConfigGitBackupConfig = {}) {
   const manifestPath = config.manifestPath ?? process.env.DSH_CONFIG_GIT_BACKUP_MANIFEST
   const commitScript = config.commitScript ?? process.env.DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT
   const allowSkillsBypass = config.allowSkillsBypass !== false
+  const postRestoreAudit = config.postRestoreAudit !== false
+  const auditScript = config.auditScript
   if (!repoDir || (engineMode === 'script' && !syncScript)) {
     ctx.logger.warn(
       '[tool-dsh-config-git-backup] 未配置备份仓库路径（config.repoDir/syncScript 或环境变量 ' +
@@ -297,6 +304,8 @@ export function apply(ctx: Context, config: DshConfigGitBackupConfig = {}) {
           allowSkillsBypass,
           powershell,
           snapshotDir: config.snapshotDir,
+          postRestoreAudit,
+          auditScript,
         })
       }
 
@@ -423,6 +432,8 @@ interface BuiltinOptions {
   allowSkillsBypass: boolean
   powershell: string
   snapshotDir?: string
+  postRestoreAudit: boolean
+  auditScript?: string
 }
 
 function formatDiffs(diffs: engine.DiffEntry[], max = 40): string {
@@ -566,6 +577,17 @@ async function executeBuiltin(options: BuiltinOptions): Promise<{ stdout: string
     throw new Error(`dsh_config_git_backup restore 校验失败：仍有 ${residual.length} 项未落到 live\n${formatDiffs(residual)}`)
   }
   logs.push('[verify] 通过：仓库内容已全部落到 live')
+  if (options.postRestoreAudit) {
+    logs.push(
+      await runPostRestoreAudit({
+        ctx: options.ctx,
+        signal: options.signal,
+        dshHome: options.dshHome,
+        powershell: options.powershell,
+        auditScript: options.auditScript,
+      }),
+    )
+  }
   logs.push('[restore] 如涉及 profiles/bundle 变更需重启 DSH 生效')
   return { stdout: logs.join('\n'), stderr: '' }
 }

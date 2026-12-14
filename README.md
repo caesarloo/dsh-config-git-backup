@@ -85,6 +85,8 @@ Provide via the profile patch layer (`cordis.patch.yml`) or environment variable
 | `commitScript` | `DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT` | Optional `commit-repo.ps1` (gated commit channel); without it the plugin runs `git add/commit` |
 | `snapshotDir` | — | Restore snapshot root (defaults to `<DSH_HOME>/vet/restore-snapshots`) |
 | `allowSkillsBypass` | — | Pass `-AllowSkillsBypass` to `commitScript` (default `true`: a backup is a whole-repo commit) |
+| `postRestoreAudit` | — | Run the skill audit after a restore (default `true`) |
+| `auditScript` | — | Explicit audit script path (default: skills root, then the plugin copy) |
 
 Example patch:
 
@@ -113,6 +115,7 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                       
 - **`sync.ps1` contract** — implement `-Mode backup` / `-Mode restore` copying between the live sources and the repo, excluding `node_modules/` and anything else you do not want versioned. To get the 0.2.0 protections from a custom script, also accept `-DryRun` (preview, no writes) and `-Force` (acknowledge a destructive restore; snapshot first). The plugin performs the git commit for `backup`, and for `restore` refuses without `confirm` and reports the snapshot path.
 - **Built-in engine (0.3.0+)** — `backup` / `restore` are implemented inside the plugin with Node built-ins (compare → copy → verify → optional snapshot); no `sync.ps1` is required. Set `engine: 'script'` to keep the legacy path. Exclusions are `node_modules/`, `__pycache__/`, `.git/` and `*.bak-*`; **nothing is purged** — a file missing on one side is never deleted from the other. Copying is followed by a SHA256 re-compare, so "copied but not landed" fails loudly.
 - **Manifest** — the sync item list is data, not code: point `manifestPath` at a JSON file (for example one shipped by a machine-local extension skill) to override the built-in list. Loading is fail-closed: absolute paths, `..`, `~`, `cordis.patch.yml` and credential-looking names are rejected before anything is copied.
+- **Post-restore audit (0.4.0+)** — after a restore the plugin runs the skill-audit engine (skills root first, then each profile's copy) and reports the result. It **never fails the restore**; fix the reported items and back up again.
 - **Bootstrap (new machine)** — the plugin is not installed yet during first boot, so `install.ps1` uses a plain copy script from the backup repo (for example `bootstrap-copy.ps1`) for the initial restore; the plugin's built-in engine takes over afterwards.
 - **Never sync host-private secrets.** The reference `sync.ps1` keeps `profiles/<profile>/cordis.patch.yml` out of its item list (it holds machine-specific absolute paths and machine-local credentials); only a sanitized `cordis.patch.yml.example` is versioned. A repo-side `.gitignore` additionally excludes `.credentials.yaml`, `sessions/`, `storages/`, `.env`, `node_modules/`, `dist/`.
 - **Exemption file (DSH 0.2.1+)** — exact-version grants are stored in `profiles/<profile>/compatibility.json`. It is profile metadata without credentials; include it in the sync item list if you rely on such grants, otherwise a restore/reinstall silently loses them.
@@ -205,6 +208,8 @@ insert name——若你的 profile 是这样装的，升级前请把依赖键改
 | `commitScript` | `DSH_CONFIG_GIT_BACKUP_COMMIT_SCRIPT` | 可选的 `commit-repo.ps1`（带闸门的提交通道）；不给则直接 `git add/commit` |
 | `snapshotDir` | — | restore 快照根目录（缺省 `<DSH_HOME>/vet/restore-snapshots`） |
 | `allowSkillsBypass` | — | 调 `commitScript` 时传 `-AllowSkillsBypass`（缺省 `true`：备份属整仓提交语义） |
+| `postRestoreAudit` | — | restore 后自动跑技能审核（缺省 `true`） |
+| `auditScript` | — | 显式指定审核脚本路径（缺省：技能根 → 插件包副本） |
 
 配置示例：
 
@@ -233,6 +238,7 @@ dsh_config_git_backup({ mode: 'restore', confirm: true })                      #
 - **`sync.ps1` 契约** —— 实现 `-Mode backup` / `-Mode restore`，在活跃源与仓库之间复制，排除 `node_modules/` 以及任何你不想版本化的内容。要用上 0.2.0 的保护，自定义脚本还需接受 `-DryRun`（只预览、不写入）与 `-Force`（确认破坏性还原，先做快照）。`backup` 的 git 提交由插件完成；`restore` 缺 `confirm` 时插件直接拒绝，并报告快照路径。
 - **内置引擎（0.3.0 起）** —— `backup` / `restore` 由插件用 Node 内建模块实现（比较 → 复制 → 校验 → 可选快照），不再依赖 `sync.ps1`；填 `engine: 'script'` 可回到旧通道。排除项是 `node_modules/`、`__pycache__/`、`.git/` 与 `*.bak-*`；**不做 purge** —— 某一侧缺文件绝不会把另一侧删掉。复制后会重新做一次 SHA256 比较，「复制了但没落库」会直接报错。
 - **清单** —— 同步项清单是**数据**不是代码：用 `manifestPath` 指向一个 JSON（例如机器本地扩展技能随附的那份）即可覆盖内置清单。加载是 fail-closed：绝对路径、`..`、`~`、`cordis.patch.yml` 与凭据特征文件名在复制任何东西之前就被拒绝。
+- **restore 后审核（0.4.0 起）** —— restore 完成后插件会跑技能审核引擎（技能根优先，其次各 profile 的副本）并报告结果；**审核结果不影响 restore 成败**，按提示修复后重新备份即可。
 - **引导期（新机）** —— 首次开机时插件还没装，所以 `install.ps1` 用一个只做复制的仓库脚本（例如 `bootstrap-copy.ps1`）完成初次还原；之后由插件的内置引擎接管。
 - **绝不同步含主机私密信息的文件。** 参考实现的 `sync.ps1` 刻意把 `profiles/<profile>/cordis.patch.yml` 排除在同步项之外（它含机器专属绝对路径与本机凭据），仓库里只放脱敏模板 `cordis.patch.yml.example`。仓库侧 `.gitignore` 另排除 `.credentials.yaml`、`sessions/`、`storages/`、`.env`、`node_modules/`、`dist/`。
 - **豁免文件（DSH 0.2.1 起）** —— 精确版本授权记录在 `profiles/<profile>/compatibility.json`。它是 profile 元数据、不含凭据；如果你依赖这类授权，请把它加入同步项清单，否则 restore / 重装会静默丢失授权。
