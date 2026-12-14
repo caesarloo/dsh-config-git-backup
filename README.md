@@ -65,9 +65,9 @@ The plugin declares **no runtime `dependencies`**. The host (DSH itself) provide
 
 ### DSH version compatibility
 
-- `engines.dsh` is declared as `>=0.2.0-rc.2 <0.3.0`: re-verified against DSH **0.2.1-rc.5** (2026-10-30), staying on the 0.2.x host line. DSH 0.2.1+ prefers this field over `peerDependencies` (which is then ignored), and the plugin manager refuses installs that do not satisfy it with `incompatible-version`.
+- `engines.dsh` is declared as `>=0.2.0-rc.2 <0.4.0`, covering the 0.2 and 0.3 host lines (re-verified against DSH **0.2.1-rc.5** on 2026-10-30; the upper bound was widened on 2026-12-14 so a final DSH 0.3.0 is not refused). DSH 0.2.1+ prefers this field over `peerDependencies` (which is then ignored), and the plugin manager refuses installs that do not satisfy it with `incompatible-version`.
 - `dsh.manifestVersion` is `1`, the declared package-metadata format.
-- The upper bound is intentional: a future DSH 0.3 is rejected until this plugin is re-verified and republished. An out-of-range run is granted with the plugin manager's **exact-version exemption**, stored in `profiles/<profile>/compatibility.json`; if that grant should survive a restore or a machine move, add `compatibility.json` to your `sync.ps1` item list (it is profile metadata, not a secret).
+- The upper bound is intentional: a future DSH 0.4 is rejected until this plugin is re-verified and republished. An out-of-range run is granted with the plugin manager's **exact-version exemption**, stored in `profiles/<profile>/compatibility.json`; if that grant should survive a restore or a machine move, add `compatibility.json` to your `sync.ps1` item list (it is profile metadata, not a secret).
 
 ### Configuration
 
@@ -188,9 +188,9 @@ insert name——若你的 profile 是这样装的，升级前请把依赖键改
 
 ### DSH 版本兼容
 
-- `engines.dsh` 声明为 `>=0.2.0-rc.2 <0.3.0`：已在 DSH **0.2.1-rc.5**（2026-10-30 复验）上验证，支持面保持在 0.2.x 宿主线。DSH 0.2.1 起宿主**优先按该字段判定**（声明后忽略 `peerDependencies`），插件管理器安装前也按它校验，不满足时报 `incompatible-version`。
+- `engines.dsh` 声明为 `>=0.2.0-rc.2 <0.4.0`：覆盖 0.2 与 0.3 两条宿主线（2026-10-30 已在 DSH **0.2.1-rc.5** 复验；2026-12-14 放宽上界，避免 0.3.0 正式版被拒）。DSH 0.2.1 起宿主**优先按该字段判定**（声明后忽略 `peerDependencies`），插件管理器安装前也按它校验，不满足时报 `incompatible-version`。
 - `dsh.manifestVersion` 为 `1`，声明的包元数据格式。
-- 上界是刻意的：DSH 0.3 会被**有意拒绝**，直到本插件重新复验并发新版。确需在范围外宿主上先跑，用插件管理器的**精确版本豁免**（记录在 `profiles/<profile>/compatibility.json`）；若希望该授权在 restore 或换机后保留，请把 `compatibility.json` 加入 `sync.ps1` 的同步项（它是 profile 元数据，不含凭据）。
+- 上界是刻意的：DSH 0.4 会被**有意拒绝**，直到本插件重新复验并发新版。确需在范围外宿主上先跑，用插件管理器的**精确版本豁免**（记录在 `profiles/<profile>/compatibility.json`）；若希望该授权在 restore 或换机后保留，请把 `compatibility.json` 加入 `sync.ps1` 的同步项（它是 profile 元数据，不含凭据）。
 
 ### 配置
 

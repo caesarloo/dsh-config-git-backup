@@ -3,6 +3,21 @@
 All notable changes to this package are documented in this file.
 本文件记录本包的重要变更。
 
+## [0.4.1] - 2026-12-14
+
+**Widen the `engines.dsh` upper bound for the 0.3.0 line / 放宽 `engines.dsh` 上界，覆盖 0.3.0 线**
+
+- 背景：`engines.dsh` 原为 `>=0.2.0-rc.2 <0.3.0`，上界不含 0.3.0 线。在 DSH `0.3.0-rc.1` 上目前
+  靠预发布号的宽松判定被放行，但 `0.3.0` **正式版**没有预发布后缀，`<0.3.0` 对它必然不成立——
+  一旦正式版发布，本插件会被宿主拒载（本包是备份通道，拒载等于自动入库失效）。
+- 修法：上界放宽为 `<0.4.0`，下限不变（`>=0.2.0-rc.2`），同时覆盖 0.2 与 0.3 两条线。
+  不改任何业务代码，不改 `peerDependencies`（宿主优先看 `engines.dsh`，peer 不再参与判定）。
+- 版本号 0.4.0 → 0.4.1（声明修正，patch）。
+- Background: the upper bound excluded the 0.3.0 line. It was still accepted on `0.3.0-rc.1` only
+  because prerelease comparison is lenient; a final `0.3.0` fails `<0.3.0` outright, which would get
+  the bundle refused and silently break the backup channel. The bound is now `<0.4.0`.
+- 0.4.0 → 0.4.1 (declaration fix, patch).
+
 ## [0.4.0] - 2026-12-14
 
 **restore 后自动技能审核 / Post-restore skill audit**
